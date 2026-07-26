@@ -1,0 +1,413 @@
+\documentclass{llncs}
+
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage[T1]{fontenc}
+\usepackage{enumitem}
+\setlist{itemsep=1pt, topsep=2pt, parsep=0pt}
+\setlength{\textfloatsep}{6pt plus 1pt minus 2pt}
+\setlength{\intextsep}{6pt plus 1pt minus 2pt}
+\setlength{\floatsep}{4pt plus 1pt minus 1pt}
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{2pt}
+\linespread{0.975}
+
+\begin{document}
+
+\title{Accuracy vs. Robustness: A Systematic Study of Transfer Learning Strategies for Histopathology Patch Classification Under Stain Variability}
+
+\author{Soumya Sekhar Banerjee}
+
+\institute{Department of Information Technology, SRH Hochschule Heidelberg, Heidelberg, Germany\\
+\email{SoumyaSekhar.Banerjee@stud.srh-university.de}}
+
+\maketitle
+
+\begin{abstract}
+Transfer learning from ImageNet-pretrained CNNs is the dominant paradigm for histopathology patch classification, yet how different fine-tuning strategies tolerate stain variability -- a major obstacle to multi-site deployment -- remains little studied. We present a controlled synthetic stain-perturbation sensitivity study comparing four ResNet-18 transfer learning strategies on PatchCamelyon (PCam, 327{,}680 lymph node patches): (S1) frozen backbone, (S2) partial fine-tuning, (S3) full fine-tuning, and (S4) training from scratch, each evaluated over three runs trained to convergence with per-strategy early stopping, on clean data and under four levels of colour-jitter perturbation simulating cross-scanner stain variability. Our central finding is an accuracy--perturbation-tolerance trade-off: S3 achieves the highest clean AUC ($0.9327\pm0.0092$) but degrades most under severe perturbation ($\Delta=0.255$), while S1 is most tolerant ($\Delta=0.038$) at 31\% lower training cost; under this fair protocol, S3 and S4 (from-scratch, $\Delta=0.265$) are now much closer in sensitivity than an earlier fixed-epoch comparison suggested. We also provide an efficiency--AUC Pareto framework, a quantitative test of a Grad-CAM-motivated hypothesis about the mechanism behind S1's robustness (which the data did not support, reported as a negative result), and a confidence-based triage scheme flagged as requiring clinical validation before use. These results are evidence-informed, not deployment-ready, guidance; real cross-site validation remains necessary before any deployment claim is warranted.
+
+\keywords{Transfer learning \and Histopathology \and PatchCamelyon \and Stain-perturbation sensitivity \and ResNet-18 \and Grad-CAM \and Fine-tuning \and Computational pathology}
+\end{abstract}
+
+\section{Introduction}
+
+Automated tumour detection in sentinel lymph node histopathology is a critical clinical bottleneck, with PatchCamelyon (PCam) \cite{veeling2018} providing a standardised testbed of 327{,}680 H\&E-stained patches. Transfer learning from ImageNet-pretrained CNNs achieves competitive performance on PCam with minimal labelled data \cite{raghu2019,chen2021}, yet two questions remain underexplored: (1) which fine-tuning strategy produces representations most tolerant of stain variability for multi-site deployment; and (2) what is the cost of that tolerance in clean-data accuracy?
+
+Stain variability arises because different hospitals, scanner vendors, and staining protocols produce images with different colour distributions \cite{tellez2019}. Models trained on one institution's data often degrade on a different site's images, even with identical tissue structures. Stain normalisation \cite{macenko2009} partially mitigates this but adds preprocessing overhead and may fail on unseen protocols. An orthogonal question -- investigated here via a controlled, synthetic proxy -- is which training regimes inherently produce more colour-invariant representations.
+
+Existing work compares transfer learning strategies by clean-data accuracy \cite{chen2021,mormont2021} but, to our knowledge, not for sensitivity to synthetic stain perturbation. This paper addresses that gap with a four-strategy comparison under a colour-jitter protocol at four severity levels. We are explicit throughout that colour-jitter is a synthetic, tractable proxy for real cross-scanner variation, not a substitute (Sect.~\ref{sec:discussion}).
+
+\noindent\textbf{Contributions:} (1) one of the first controlled comparisons, to our knowledge, of frozen / partial / full fine-tuning / from-scratch strategies for synthetic stain-perturbation sensitivity on PCam; (2) an accuracy--perturbation-tolerance trade-off: full fine-tuning maximises clean AUC but degrades most under synthetic stain shift, frozen features are most tolerant; (3) an efficiency--AUC Pareto framework for deployment planning; (4) a Grad-CAM-motivated hypothesis about the mechanism behind the tolerance gap, tested quantitatively across 200 patches and not supported, reported as a negative result rather than left as an untested claim; (5) a confidence-based clinical triage sketch, flagged as requiring clinical calibration before deployment.
+
+\section{Related Work}
+
+\noindent\textbf{Transfer Learning in Histopathology.} Raghu et al.~\cite{raghu2019} showed ImageNet pretraining gives strong initialisation for medical imaging despite the domain gap. Mormont et al.~\cite{mormont2021} found multi-task histopathology-pretrained encoders outperform single-task ImageNet models in frozen feature extraction, though fine-tuning closes the gap. Chen et al.~\cite{chen2021} (HistoTransfer) showed selective layer fine-tuning of ResNet-18 recovers most deeper-architecture performance on slide-level tasks, but did not evaluate stain-perturbation sensitivity.
+
+\noindent\textbf{Stain Variability and Normalisation.} Tellez et al.~\cite{tellez2019} studied stain augmentation and normalisation (Macenko~\cite{macenko2009}, Vahadane) for pathology CNNs, finding colour-jitter augmentation at training time improves cross-scanner generalisation. We complement this with a test-time perturbation-sensitivity comparison across strategies trained \emph{without} stain augmentation -- a distinct question, hence our cautious novelty framing above.
+
+\noindent\textbf{Grad-CAM for Pathology.} Selvaraju et al.~\cite{selvaraju2017} introduced Grad-CAM for visual CNN explanations; in pathology it has verified models attend to tumour glands, not artefacts \cite{campanella2019}. We compare attention across all four strategies on identical patches and, unlike a purely qualitative comparison, test the resulting hypothesis quantitatively across a larger patch sample (Sect.~\ref{sec:gradcam}).
+
+\section{Dataset}
+
+We use PatchCamelyon (PCam) \cite{veeling2018} via its Hugging Face Parquet distribution, derived from the Camelyon16 challenge: $96\times96$ RGB patches from H\&E-stained whole-slide sentinel lymph node images, labelled for tumour tissue in the central $32\times32$ region. The dataset is class-balanced across all splits: 262{,}144 train, 32{,}768 validation, 32{,}768 test (327{,}680 total).
+
+The official train/validation/test partitions are constructed by the dataset's creators \cite{veeling2018} from disjoint whole-slide images, so no slide contributes patches to more than one split; we rely on this upstream guarantee rather than re-verifying it.
+
+Training images are augmented with random horizontal/vertical flips and rotation ($\pm15^\circ$). No stain augmentation is applied, so perturbation-sensitivity differences at test time reflect each strategy, not training-time colour augmentation. All images use ImageNet channel normalisation.
+
+\section{Methodology}
+
+\subsection{Model Architecture and Transfer Learning Strategies}
+\label{sec:strategies}
+
+We use ResNet-18 \cite{he2016} pretrained on ImageNet-1K. The original 1000-class head is replaced with a binary output layer (BCEWithLogitsLoss). We define four strategies spanning the full fine-tuning spectrum (Table~\ref{tab:strategies}, Fig.~\ref{fig:strategies}).
+
+\begin{table}[!htb]
+\centering
+\caption{Transfer learning strategies. S1--S3 use pretrained initialisation; S4 uses random initialisation.}
+\label{tab:strategies}
+\begin{tabular}{lp{2.3cm}p{2.6cm}p{2.6cm}}
+\toprule
+ID & Strategy & Frozen Layers & Trainable Layers \\
+\midrule
+S1 & Frozen backbone & conv1, bn1, layer1--4 & fc only \\
+S2 & Partial fine-tuning & conv1, bn1, layer1--2 & layer3, layer4, fc \\
+S3 & Full fine-tuning & None & All (pretrained init) \\
+S4 & From scratch & None & All (random init) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htb]
+\centering
+\resizebox{0.78\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, minimum width=1.5cm, minimum height=0.6cm, font=\small},
+  frozen/.style={box, fill=gray!35},
+  finetune/.style={box, fill=green!35},
+  scratch/.style={box, fill=orange!35},
+  head/.style={box, fill=blue!25},
+  lbl/.style={font=\small\bfseries}
+]
+  % column headers
+  \foreach \x/\name [count=\i] in {0/Input,1.7/Conv1,3.4/Layer1,5.1/Layer2,6.8/Layer3,8.5/Layer4,10.2/FC} {
+    \node[lbl] at (\x,0) {\name};
+  }
+  % S1 row
+  \node[lbl] at (-1.1,-1) {S1};
+  \node[frozen] at (1.7,-1) {};
+  \node[frozen] at (3.4,-1) {};
+  \node[frozen] at (5.1,-1) {};
+  \node[frozen] at (6.8,-1) {};
+  \node[frozen] at (8.5,-1) {};
+  \node[head]   at (10.2,-1) {};
+  % S2 row
+  \node[lbl] at (-1.1,-2) {S2};
+  \node[frozen]   at (1.7,-2) {};
+  \node[frozen]   at (3.4,-2) {};
+  \node[frozen]   at (5.1,-2) {};
+  \node[finetune] at (6.8,-2) {};
+  \node[finetune] at (8.5,-2) {};
+  \node[head]     at (10.2,-2) {};
+  % S3 row
+  \node[lbl] at (-1.1,-3) {S3};
+  \node[finetune] at (1.7,-3) {};
+  \node[finetune] at (3.4,-3) {};
+  \node[finetune] at (5.1,-3) {};
+  \node[finetune] at (6.8,-3) {};
+  \node[finetune] at (8.5,-3) {};
+  \node[head]     at (10.2,-3) {};
+  % S4 row
+  \node[lbl] at (-1.1,-4) {S4};
+  \node[scratch] at (1.7,-4) {};
+  \node[scratch] at (3.4,-4) {};
+  \node[scratch] at (5.1,-4) {};
+  \node[scratch] at (6.8,-4) {};
+  \node[scratch] at (8.5,-4) {};
+  \node[head]    at (10.2,-4) {};
+  % legend
+  \node[frozen]   at (1.2,-5.1) {}; \node[anchor=west,font=\small] at (1.7,-5.1) {Frozen pretrained};
+  \node[finetune] at (5.2,-5.1) {}; \node[anchor=west,font=\small] at (5.7,-5.1) {Fine-tuned pretrained};
+  \node[scratch]  at (9.2,-5.1) {}; \node[anchor=west,font=\small] at (9.7,-5.1) {Random-init trained};
+\end{tikzpicture}
+}%
+\caption{ResNet-18 transfer learning strategies. Grey = frozen pretrained layers; green = fine-tuned pretrained layers; orange = random-init trained; blue = classification head (always trained).}
+\label{fig:strategies}
+\end{figure}
+
+\subsection{Training Protocol}
+
+All strategies use Adam (weight\_decay=$10^{-4}$; lr $10^{-4}$ backbone, $10^{-3}$ head \cite{howard2018}), over 3 runs (seeds 1001--1003, RTX 5090), with per-strategy early stopping (patience = 3): S1 (converges within 2--3 epochs, Fig.~\ref{fig:curves}) capped at 5; S2--S4 allowed up to 20. Best checkpoint by minimum validation loss. This replaces an earlier fixed-5-epoch protocol favouring faster-converging strategies, confirming the accuracy ordering is not an undertraining artefact (Sect.~\ref{sec:discussion}).
+
+\subsection{Synthetic Stain-Perturbation Sensitivity Evaluation}
+\label{sec:perturbation}
+
+We apply ColorJitter perturbations at test time across four severity levels (Table~\ref{tab:levels}), a synthetic, controllable proxy for colour-distribution shifts across hospitals and scanners -- not a substitute for real cross-site data. No stain augmentation is used during training. ColorJitter parameters are drawn under a fixed, deterministic seed ($42+\text{sample index}$) per test image, so the identical perturbed image is used for every strategy and run at a given severity level, making the comparison exact rather than confounded by independently sampled perturbations.
+
+Table~\ref{tab:stain} uses the same protocol as Table~\ref{tab:clean}: all three run checkpoints per strategy, evaluated on the full test split, with mean $\pm$ std across runs at every severity level. Table~\ref{tab:stain}'s L0 (clean) column is therefore identical to Table~\ref{tab:clean}'s ROC-AUC column by construction. An earlier version of this analysis used a single checkpoint on a validation-split subsample, which produced mismatched clean-data numbers; that inconsistency is resolved here.
+
+\begin{table}[!htb]
+\centering
+\caption{Stain perturbation severity levels simulating cross-scanner variability.}
+\label{tab:levels}
+\begin{tabular}{lcccc}
+\toprule
+Level & Brightness & Contrast & Saturation & Hue \\
+\midrule
+Clean (L0) & 0.00 & 0.00 & 0.00 & 0.000 \\
+Mild (L1) & 0.10 & 0.10 & 0.10 & 0.020 \\
+Moderate (L2) & 0.25 & 0.25 & 0.25 & 0.050 \\
+Severe (L3) & 0.40 & 0.40 & 0.40 & 0.100 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Clinical Triage Sketch}
+\label{sec:triage}
+
+We sketch a confidence-based three-tier patch triage scheme based on model output probability $p(\text{tumour})$ (Table~\ref{tab:triage}). We use ``lower-priority for review'' rather than ``safe to defer review'' for the low tier, tested quantitatively rather than left a caveat: Table~\ref{tab:triage_metrics} reports sensitivity, specificity, NPV, and false-negative rate at $p<0.50$ per strategy's best-AUC checkpoint, full test split.
+
+\begin{table}[!htb]
+\centering
+\caption{Triage performance at the $p<0.50$ threshold (full test split, best-AUC checkpoint per strategy). FN = false negatives (missed tumours) out of 16{,}377 tumour patches.}
+\label{tab:triage_metrics}
+\begin{tabular}{lccccc}
+\toprule
+Strategy & Sens. & Spec. & NPV & FN rate & Missed tumours \\
+\midrule
+S1 Frozen  & 0.708 & 0.844 & 0.743 & 29.3\% & 4{,}791 \\
+S2 Partial & 0.697 & 0.947 & 0.758 & 30.3\% & 4{,}964 \\
+S3 Full    & \textbf{0.725} & \textbf{0.957} & \textbf{0.777} & \textbf{27.5\%} & 4{,}508 \\
+S4 Scratch & 0.619 & 0.950 & 0.714 & 38.1\% & 6{,}245 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This confirms, quantitatively, that ``safe to defer'' would be the wrong description: even under S3, roughly 1 in 4 low-priority patches are false negatives -- missed tumours. NPV ranges only 0.71--0.78 across strategies, far below what any clinical deployment could treat as low-risk. Neighbouring thresholds (0.3--0.7) improve NPV only modestly (S3 reaches 0.822 at $p<0.30$, still imperfect) at the cost of flagging far more patches for review. We therefore do not recommend the $p<0.50$ cutoff, or any single uncalibrated threshold here, for deprioritising review in practice; Table~\ref{tab:triage} illustrates workflow structure only, not deployable numbers.
+
+\begin{table}[!htb]
+\centering
+\caption{Confidence-based clinical patch triage (illustrative workflow structure; thresholds not clinically deployable -- see Table~\ref{tab:triage_metrics}).}
+\label{tab:triage}
+\begin{tabular}{lcp{5cm}}
+\toprule
+Tier & Range & Suggested Action \\
+\midrule
+Low & $p < 0.50$ & Lower-priority for review (NPV 0.71--0.78 -- not deployment-ready) \\
+Medium & $0.50 \le p < 0.80$ & Pathologist review required \\
+High & $p \ge 0.80$ & Flag for immediate review \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation Metrics}
+
+We report accuracy, F1-score (binary), and ROC-AUC as mean $\pm$ std across 3 runs on the held-out test set (Table~\ref{tab:clean}). For the perturbation-sensitivity analysis we report $\Delta = \text{AUC}(L0) - \text{AUC}(L3)$ as computed within the protocol described in Sect.~\ref{sec:perturbation} (lower $\Delta$ = less sensitive to synthetic perturbation).
+
+\section{Results}
+
+\subsection{Clean Data Performance}
+\label{sec:clean}
+
+Table~\ref{tab:clean} shows test-set metrics on unperturbed PCam, using the full test split, the 3-run protocol, and the per-strategy early-stopping convergence criterion of Sect.~4.2; we treat these as authoritative. S3 (full fine-tuning) achieves the highest AUC ($0.9327\pm0.0092$). S4 (from scratch, $0.8892\pm0.0067$) trails S3 by a moderate margin despite random initialisation, suggesting PCam's 262K training samples suffice to learn competitive representations without pretraining. S2 (partial fine-tuning, $0.9132\pm0.0031$) improved and became substantially more stable relative to an earlier fixed-5-epoch estimate once trained to convergence, confirming it had previously been undertrained.
+
+\begin{table}[!htb]
+\centering
+\caption{Test performance on clean PCam (mean $\pm$ std, 3 runs, full test split). Bold = best.}
+\label{tab:clean}
+\begin{tabular}{lccc}
+\toprule
+Strategy & Accuracy & F1-Score & ROC-AUC \\
+\midrule
+S1 Frozen  & 0.7741 $\pm$ 0.0020 & 0.7583 $\pm$ 0.0047 & 0.8514 $\pm$ 0.0017 \\
+S2 Partial & 0.8153 $\pm$ 0.0085 & 0.7859 $\pm$ 0.0129 & 0.9132 $\pm$ 0.0031 \\
+S3 Full    & \textbf{0.8353 $\pm$ 0.0097} & \textbf{0.8109 $\pm$ 0.0131} & \textbf{0.9327 $\pm$ 0.0092} \\
+S4 Scratch & 0.7913 $\pm$ 0.0049 & 0.7659 $\pm$ 0.0188 & 0.8892 $\pm$ 0.0067 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Learning Curves}
+\label{sec:curves}
+
+\begin{figure}[!htb]
+\centering
+\begin{subfigure}[b]{0.22\textwidth}
+  \includegraphics[width=\textwidth]{figs/fig2a_s1.png}
+  \caption{S1}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.22\textwidth}
+  \includegraphics[width=\textwidth]{figs/fig2b_s2.png}
+  \caption{S2}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.22\textwidth}
+  \includegraphics[width=\textwidth]{figs/fig2c_s3.png}
+  \caption{S3}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.22\textwidth}
+  \includegraphics[width=\textwidth]{figs/fig2d_s4.png}
+  \caption{S4}
+\end{subfigure}
+\caption{Training and validation loss curves from the initial fixed-5-epoch pilot run (mean $\pm$ 1 std across 3 runs), shown to motivate the early-stopping protocol of Sect.~4.2. S1 converges fastest; S3 and S4 had not clearly plateaued by epoch 5.}
+\label{fig:curves}
+\end{figure}
+
+Fig.~\ref{fig:curves} shows learning curves from an initial fixed-5-epoch pilot run. S1 converges fastest owing to its minimal trainable parameter count, while S3 and S4's validation loss had not clearly plateaued by epoch 5. This pattern is precisely what motivated the per-strategy early-stopping protocol described in Sect.~4.2: rather than adjust Table~\ref{tab:clean}'s numbers to compensate for likely undertraining, we re-ran S2--S4 with a longer budget (up to 20 epochs) and early stopping on validation loss. The results reported in Table~\ref{tab:clean} and throughout this paper reflect that convergence-based protocol, not the fixed-5-epoch pilot shown in Fig.~\ref{fig:curves}.
+
+\subsection{Synthetic Stain-Perturbation Sensitivity Analysis}
+\label{sec:sensitivity}
+
+Figure~\ref{fig:stainrobust} and Table~\ref{tab:stain} show a consistent pattern under the convergence-based protocol of Sect.~4.2--4.3: S1 is least sensitive to synthetic stain perturbation ($\Delta=0.038$ at severe level), while S3 degrades by $\Delta=0.255$ and S4 by $\Delta=0.265$. S3 and S4 are now much closer than an earlier fixed-5-epoch comparison suggested ($\Delta=0.234$ vs.\ $0.317$): once trained to convergence, ``from scratch'' is only marginally more sensitive than full fine-tuning, overlapping once run-to-run variability is considered (S3 std$=0.051$, S4 std$=0.034$ at L3). The $\Delta=0.255$ vs.\ $\Delta=0.265$ gap between S3 and S4 is smaller than either strategy's own run-to-run std, so we treat S3 vs.\ S4 as statistically indistinguishable at severe perturbation with only 3 runs, not a reliable ranking; S1's advantage over both is large relative to its std ($=0.0012$) and is robust. All strategies exceed a 5\% reference line at L2, except S1, which stays within 5\% through L1. This is reduced sensitivity to synthetic colour-jitter, not demonstrated robustness to real cross-scanner variation, which needs external multi-site validation (Sect.~\ref{sec:discussion}).
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.48\textwidth]{figs/fig3_stain_robustness.png}
+\caption{Left: ROC-AUC vs.\ synthetic stain-perturbation severity. Right: AUC degradation from the clean baseline (lower = less sensitive). Dashed line = 5\% reference threshold, not a clinical acceptability criterion.}
+\label{fig:stainrobust}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{ROC-AUC under synthetic stain perturbation (protocol of Sect.~\ref{sec:perturbation}). $\Delta$ = AUC drop from L0 to L3. Bold = least sensitive (lowest $\Delta$).}
+\label{tab:stain}
+\begin{tabular}{lccccc}
+\toprule
+Strategy & L0 & L1 & L2 & L3 & $\Delta$ \\
+\midrule
+S1 Frozen  & 0.8514 & 0.8480 & 0.8344 & 0.8133 & \textbf{0.038} \\
+S2 Partial & 0.9132 & 0.9041 & 0.8591 & 0.7732 & 0.140 \\
+S3 Full    & 0.9327 & 0.9031 & 0.7953 & 0.6781 & 0.255 \\
+S4 Scratch & 0.8893 & 0.8411 & 0.7208 & 0.6241 & 0.265 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.34\textwidth]{figs/fig4_stain_examples.png}
+\caption{Same tumour patch under all four synthetic stain-perturbation levels.}
+\label{fig:stainexamples}
+\end{figure}
+
+\subsection{Efficiency--AUC Pareto Analysis}
+
+S1 trains at $\approx$59\,s/epoch vs.\ $\approx$85\,s/epoch for S3 -- a 31\% reduction (Fig.~\ref{fig:pareto}). S1, S2, and S3 lie on the Pareto frontier; S4 is dominated by S3 (comparable cost, lower AUC).
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.26\textwidth]{figs/fig5_pareto.png}
+\caption{Efficiency--AUC Pareto frontier. S1, S2, and S3 lie on the Pareto frontier; S4 is dominated.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Grad-CAM: A Hypothesis Tested Quantitatively}
+\label{sec:gradcam}
+
+Figure~\ref{fig:gradcam} shows a qualitative pattern on 4 illustrative patches: S3 produces more concentrated activation on dense lymphocyte clusters, while S1's activations are more diffuse. From this we hypothesised that S1's diffuse attention reflects a stable, colour-invariant focus explaining its lower perturbation sensitivity, while S3's concentrated attention explains its higher sensitivity.
+
+We tested this quantitatively rather than relying on 4 patches. For each strategy, we computed Grad-CAM maps on 200 randomly sampled validation patches under clean and severe ($L3$) perturbation, upsampled to patch resolution, and measured SSIM between the clean and perturbed map per patch (Table~\ref{tab:gradcam_ssim}); higher SSIM means more stable attention.
+
+\begin{table}[!htb]
+\centering
+\caption{Grad-CAM attention-map stability under severe synthetic perturbation (mean $\pm$ std SSIM between clean and L3 attention maps, $n=200$ patches per strategy). Higher = more stable attention location.}
+\label{tab:gradcam_ssim}
+\begin{tabular}{lcc}
+\toprule
+Strategy & Mean SSIM & Std \\
+\midrule
+S3 Full    & \textbf{0.7195} & 0.3982 \\
+S2 Partial & 0.6960 & 0.3874 \\
+S4 Scratch & 0.5891 & 0.2756 \\
+S1 Frozen  & 0.5726 & 0.2898 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This result is the \emph{opposite} of the hypothesis above: S3's attention is most stable under perturbation, S1's least, yet S1 remains clearly the least sensitive strategy at the prediction level (Table~\ref{tab:stain}, $\Delta=0.038$). This indicates attention-map stability is not the mechanism behind S1's robustness -- whatever makes S1's predictions robust, it is not that its attention stays spatially consistent. We report this as a negative result for the hypothesised mechanism rather than retrofit a new explanation; identifying the actual mechanism is left to future work.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.25\textwidth]{figs/fig6_gradcam.png}
+\caption{Grad-CAM overlays for 4 validation patches (rows) across all strategies (columns). Illustrative only: the quantitative test in Table~\ref{tab:gradcam_ssim} did not support the attention-stability hypothesis these examples motivated.}
+\label{fig:gradcam}
+\end{figure}
+
+\subsection{Misclassification Analysis}
+
+Figure~\ref{fig:misclass} shows S3's most confident misclassifications involve ambiguous patches where Grad-CAM activates on stromal regions, while S1's errors have lower wrong-prediction confidence. Given the negative result above, we present this only as a description of these specific patches, not evidence for a general mechanism.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.16\textwidth]{figs/fig7_misclassification.png}
+\caption{Top-5 most confident wrong predictions for S1 and S3, with Grad-CAM overlays.}
+\label{fig:misclass}
+\end{figure}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\noindent\textbf{The Accuracy--Perturbation-Tolerance Trade-off.} Our central finding -- that frozen ImageNet features are substantially less sensitive to stain perturbation than fine-tuned ones -- is robust at the prediction level (Table~\ref{tab:stain}), though we lack a confirmed mechanism. We had hypothesised, from 4 Grad-CAM examples, that S1's diffuse attention reflects a stable focus responsible for its robustness. Testing this on 200 patches (Sect.~\ref{sec:gradcam}) gave the opposite result: S3's attention is most stable, S1's least, yet S1 remains most robust at the prediction level -- a negative result we report honestly rather than adjust post hoc. We also emphasise this trade-off is well supported only between S1 and the fine-tuned/scratch strategies; the finer-grained S3-vs-S4 ranking is not, since their $\Delta$ values differ by less than either strategy's own std (Sect.~\ref{sec:sensitivity}).
+
+\noindent\textbf{Deployment-Planning Framework (Not a Recommendation).} Conditioned on this evidence and pending cross-site validation, results suggest hypotheses to test: S3 gives the highest clean AUC (0.9327) for a known-scanner site; S1 shows the smallest degradation (0.038 at severe level) at 31\% lower cost for multi-site settings -- worth testing on real data; S2 ($\Delta=0.140$, AUC 0.9132) is a balanced middle option.
+
+\noindent\textbf{Clinical Triage.} Quantitative testing (Sect.~\ref{sec:triage}) showed the $p<0.50$ low-priority tier has NPV only 0.71--0.78 across strategies, meaning roughly a quarter to over a third of patches it would deprioritise are actually missed tumours. This is not a validation caveat but a concrete reason not to deploy this threshold as written; any triage workflow along these lines needs calibration against a clinically acceptable false-negative rate before use, regardless of which strategy's model it uses.
+
+\noindent\textbf{Limitations.}
+(1) Perturbations are synthetic (ColorJitter); real cross-scanner variability is more complex. External validation on a real multi-centre dataset (e.g., CAMELYON17) is necessary before any deployment claim, and is the most important next step.
+(2) All strategies are trained to convergence with per-strategy early stopping (Sect.~4.2), confirming the accuracy/sensitivity ordering is not an artefact of a fixed, undertrained epoch budget; an earlier fixed-5-epoch version of this analysis is superseded here.
+(3) Table~\ref{tab:stain} now uses the same checkpoints and full test split as Table~\ref{tab:clean}, so their clean (L0) values are identical by construction; a validation-subsample, single-checkpoint version of this table used in an earlier iteration of this analysis has been superseded.
+(4) The attention-stability hypothesis motivated by Grad-CAM was tested quantitatively (Sect.~\ref{sec:gradcam}) and not supported; the true mechanism behind S1's robustness remains unidentified and is left to future feature-space analysis. The misclassification analysis (Sect.~5.6) remains a qualitative, small-sample observation.
+(5) Single architecture (ResNet-18); results may differ for deeper or transformer-based encoders.
+(6) Evaluation restricted to PCam; multi-dataset validation is needed before generalising these findings.
+
+\section{Conclusion}
+
+We presented one of the first controlled comparisons, to our knowledge, of transfer-learning strategies for synthetic stain-perturbation sensitivity on PatchCamelyon, using per-strategy early stopping so the comparison is not confounded by undertraining. Our key finding is an accuracy--perturbation-tolerance trade-off: S3 achieves the best clean AUC (0.9327) but the largest degradation ($\Delta=0.255$), while S1 shows the smallest degradation ($\Delta=0.038$) at 31\% lower cost. Under this fair comparison, S4 ($\Delta=0.265$) is only marginally more sensitive than S3, narrower than an earlier fixed-epoch estimate -- an update from addressing the training-fairness concern raised in review. We had hypothesised, from qualitative Grad-CAM examples, that attention stability explains S1's robustness; testing this on 200 patches showed the opposite (S3 most stable, S1 least), so we report a negative result rather than force an explanation. We provide a Pareto-based deployment framework and an illustrative, not-yet-validated triage sketch, and are explicit that cross-site validation and a confirmed mechanism for S1's robustness remain necessary before these findings inform deployment.
+
+Future work: (1) domain-specific histopathology-pretrained encoders (UNI, KimiaNet); (2) real cross-scanner validation on multi-site datasets (e.g., CAMELYON17); (3) stain augmentation during training to test whether it recovers S3's sensitivity gap; and (4) identifying the actual mechanism behind S1's robustness, since attention-map stability (Sect.~\ref{sec:gradcam}) does not explain it -- feature-space analyses (e.g., colour-channel ablation, representation similarity) are a natural next step.
+
+\begin{thebibliography}{10}
+\footnotesize
+\setlength{\itemsep}{0pt}
+\setlength{\parsep}{0pt}
+
+\bibitem{veeling2018}
+Veeling, B.S., Linmans, J., Winkens, J., Cohen, T., Welling, M.: Rotation equivariant CNNs for digital pathology. In: MICCAI (2018)
+
+\bibitem{tellez2019}
+Tellez, D., et al.: Quantifying the effects of data augmentation and stain color normalization in CNNs for computational pathology. Medical Image Analysis 58 (2019)
+
+\bibitem{raghu2019}
+Raghu, M., Zhang, C., Kleinberg, J., Bengio, S.: Transfusion: Understanding transfer learning for medical imaging. In: NeurIPS (2019)
+
+\bibitem{chen2021}
+Chen, P., et al.: HistoTransfer: Understanding transfer learning for histopathology. In: IEEE EMBC (2021)
+
+\bibitem{mormont2021}
+Mormont, R., Kalinichenko, P., Mar\'ee, R.: Multi-task pre-training of deep neural networks for digital pathology. IEEE J. Biomed. Health Inform. 25(2) (2021)
+
+\bibitem{he2016}
+He, K., Zhang, X., Ren, S., Sun, J.: Deep residual learning for image recognition. In: CVPR (2016)
+
+\bibitem{macenko2009}
+Macenko, M., et al.: A method for normalizing histology slides for quantitative analysis. In: IEEE ISBI (2009)
+
+\bibitem{selvaraju2017}
+Selvaraju, R.R., et al.: Grad-CAM: Visual explanations from deep networks via gradient-based localization. In: ICCV (2017)
+
+\bibitem{howard2018}
+Howard, J., Ruder, S.: Universal language model fine-tuning for text classification. In: ACL (2018)
+
+\bibitem{campanella2019}
+Campanella, G., et al.: Clinical-grade computational pathology using weakly supervised deep learning on whole slide images. Nature Medicine 25(8) (2019)
+
+\end{thebibliography}
+
+\end{document}
